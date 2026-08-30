@@ -10,6 +10,8 @@ import { DiscordInteractionType } from './interfaces/enums';
 import { parseCustomIdName } from './utils/componentInteractionParams';
 import * as Sentry from '@sentry/node';
 
+const zooCrewGuildId = '737491286604644362';
+
 const client = new Discord.Client({intents: [
   Discord.Intents.FLAGS.GUILDS,
   Discord.Intents.FLAGS.GUILD_MESSAGES,
@@ -82,6 +84,7 @@ client.on('guildCreate', guild => {
     'server_id': guild.id
   });
   Sentry.captureMessage(`Guild added to monsterbot! Welcome ${guild.name}`, 'info');
+  Sentry.metrics.count('guild.added', 1, { attributes: { server_id: guild.id } });
   console.log('guild created.');
   console.log('id: ', guild.id);
   console.log('name: ', guild.name);
@@ -99,6 +102,7 @@ client.on('guildDelete', guild => {
     'server_id': guild.id
   });
   Sentry.captureMessage(`Guild deleted from monsterbot! So long ${guild.name}`, 'warning');
+  Sentry.metrics.count('guild.deleted', 1, { attributes: { server_id: guild.id } });
   console.log('guild deleted.');
   console.log('id: ', guild.id);
   console.log('name: ', guild.name);
@@ -115,7 +119,7 @@ client.ws.on('INTERACTION_CREATE', async request => {
   Sentry.setTags({
     'event_type': 'command',
     'server_id': request.guild_id,
-    'is_zoo_crew': request.guild_id === '737491286604644362'
+    'is_zoo_crew': request.guild_id === zooCrewGuildId
   });
 
   console.log('interaction ahoy: ');
@@ -148,6 +152,7 @@ client.ws.on('INTERACTION_CREATE', async request => {
 
     Sentry.setTag('command', customId);
     Sentry.captureMessage(`Attempting modal submission: ${customId}`, 'info');
+    Sentry.metrics.count('command.executed', 1, { attributes: { command: customId, server_id: request.guild_id, is_zoo_crew: request.guild_id === zooCrewGuildId, type: 'modal' } });
     componentInteraction.execute(request.data, messenger, user);
     return;
   }
@@ -162,6 +167,7 @@ client.ws.on('INTERACTION_CREATE', async request => {
 
     Sentry.setTag('command', customId);
     Sentry.captureMessage(`Attempting custom command: ${customId}`, 'info');
+    Sentry.metrics.count('command.executed', 1, { attributes: { command: customId, server_id: request.guild_id, is_zoo_crew: request.guild_id === zooCrewGuildId, type: 'interaction' } });
     componentInteraction.execute(customId, messenger, user, request.data.values);
 
     return;
@@ -169,6 +175,7 @@ client.ws.on('INTERACTION_CREATE', async request => {
 
   Sentry.setTag('command', request.data.name);
   Sentry.captureMessage(`Attempting command: ${request.data.name}`, 'info');
+  Sentry.metrics.count('command.executed', 1, { attributes: { command: request.data.name, server_id: request.guild_id, is_zoo_crew: request.guild_id === zooCrewGuildId, type: 'slash-command' } });
   let interaction = interactions.get(request.data.name);
   let options = request.data.options;
 
@@ -207,7 +214,7 @@ client.on('messageCreate', message => {
   Sentry.setTags({
     'command': commandName,
     'event_type': 'messageCreate',
-    'is_zoo_crew': message.guild?.id === '737491286604644362',
+    'is_zoo_crew': message.guild?.id === zooCrewGuildId,
     'server_id': message?.guild?.id
   });
 
@@ -219,6 +226,7 @@ client.on('messageCreate', message => {
   Sentry.setUser({ username: message?.member?.user.username, id: message?.member?.user.id });
 
   Sentry.captureMessage(`Someone is still using messages for move: ${commandName}`, 'warning');
+  Sentry.metrics.count('command.executed', 1, { attributes: { command: commandName, server_id: message?.guild?.id, is_zoo_crew: message.guild?.id === zooCrewGuildId, type: 'message' } });
 
   command = commands.get(commandName!);
 

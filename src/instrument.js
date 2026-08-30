@@ -1,6 +1,6 @@
 const Sentry = require("@sentry/node");
 const { nodeProfilingIntegration } = require("@sentry/profiling-node");
-import { sentry_dsn } from './config.json';
+const { sentry_dsn } = require('./config.json');
 
 // Ensure to call this before requiring any other modules!
 Sentry.init({
