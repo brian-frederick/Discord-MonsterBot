@@ -1,6 +1,6 @@
 import ddb from '../utils/dynamodb';
 import { yesNoQuestions } from '../utils/recap';
-import { yesNoFilter, hasYesMsg } from '../utils/messageManager';
+import { yesNoFilter, hasYesMsg, missingReadPermissionError } from '../utils/messageManager';
 import { DiscordMessenger } from '../interfaces/DiscordMessenger';
 import { createActionRow, createBeerButton, createButton } from '../utils/components';
 import { captureMessage } from '@sentry/node';
@@ -17,10 +17,9 @@ export default {
     messenger: DiscordMessenger,
   ): Promise<void> {
     
-    console.log('here is the channel', messenger.channel);
     const guildId = messenger.channel.guild?.id;
 
-    const errorMessage = this.validate(guildId);
+    const errorMessage = this.validate(guildId) ?? missingReadPermissionError(messenger.channel);
     if (errorMessage){
       messenger.respond(errorMessage);
       return;

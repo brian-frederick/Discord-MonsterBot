@@ -2,12 +2,17 @@ import Discord from 'discord.js';
 import _ from 'lodash';
 import inventoryHelper from '../utils/inventory';
 import { InventoryTransaction } from '../interfaces/enums';
-import { yesNoFilter, hasYesMsg } from '../utils/messageManager';
+import { yesNoFilter, hasYesMsg, missingReadPermissionError } from '../utils/messageManager';
 import { DiscordMessenger } from '../interfaces/DiscordMessenger';
 import { getActiveHunter, updateHunterProperty } from '../services/hunterServiceV2';
 
 // TODO: use buttons here instead of awaiting messages
 const confirmPossibleMatch = async (messenger: DiscordMessenger, possibleMatch: string): Promise<boolean> => {
+  const permissionError = missingReadPermissionError(messenger.channel);
+  if (permissionError) {
+    await messenger.followup(permissionError);
+    return false;
+  }
 
   await messenger.followup(`Hrrmmm. Do you want me to remove the ${possibleMatch}? (yes/no)`);
   const collection: Discord.Collection<string, Discord.Message> = await messenger.channel.awaitMessages({ filter: yesNoFilter, max: 1, time: 30000 });
