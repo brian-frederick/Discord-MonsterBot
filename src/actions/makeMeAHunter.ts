@@ -1,7 +1,7 @@
 import ddb from '../utils/dynamodb';
 import _ from 'lodash';
 import * as hunterHelper from '../utils/hunter';
-import { yesNoFilter, numFilter, requesterFilter } from '../utils/messageManager';
+import { yesNoFilter, numFilter, requesterFilter, missingReadPermissionError } from '../utils/messageManager';
 import { DiscordMessenger } from '../interfaces/DiscordMessenger';
 import { getAll } from '../db/huntersV2';
 import { createHunter } from '../services/hunterServiceV2';
@@ -58,6 +58,12 @@ export default {
       inventory: [],
       advancedMoves: []
     };
+
+    const permissionError = missingReadPermissionError(messenger.channel);
+    if (permissionError) {
+      messenger.respond(permissionError);
+      return;
+    }
 
     messenger.respond('Krrrrcchhhhhh Snarrrrrl bleeep. So you wish to hunt monsters...');
 
