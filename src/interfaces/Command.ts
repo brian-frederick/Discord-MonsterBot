@@ -9,5 +9,5 @@ export interface Command {
     message: Discord.Message,
     args: string[],
     commandName?: string
-  ) => void;
+  ) => void | Promise<void>;
 }

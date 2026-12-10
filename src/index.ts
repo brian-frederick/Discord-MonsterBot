@@ -78,12 +78,58 @@ client.once('ready', () => {
   console.log('------------');
 });
 
-client.on('guildCreate', guild => {
-  Sentry.setTags({
-    'event_type': 'guildCreate',
-    'server_id': guild.id
+type CommandType = 'slash-command' | 'interaction' | 'modal' | 'message';
+
+interface CommandContext {
+  command: string;
+  type: CommandType;
+  serverId?: string;
+  user?: { id?: string; username?: string };
+}
+
+/**
+ * Runs one command with its own Sentry scope, so tags and user never leak
+ * between commands that run at the same time. Records the command as a log,
+ * a metric and a span, and reports only real failures as Sentry issues.
+ */
+async function runCommand(ctx: CommandContext, execute: () => unknown | Promise<unknown>) {
+  const isZooCrew = ctx.serverId === zooCrewGuildId;
+  const attributes = { command: ctx.command, server_id: ctx.serverId, is_zoo_crew: isZooCrew, type: ctx.type };
+
+  await Sentry.withIsolationScope(async scope => {
+    scope.setTags({
+      event_type: 'command',
+      command: ctx.command,
+      command_type: ctx.type,
+      server_id: ctx.serverId,
+      is_zoo_crew: isZooCrew,
+    });
+    scope.setUser(ctx.user ? { id: ctx.user.id, username: ctx.user.username } : null);
+
+    Sentry.logger.info(Sentry.logger.fmt`Command ${ctx.command} (${ctx.type})`, attributes);
+    Sentry.metrics.count('command.executed', 1, { attributes });
+
+    await Sentry.startSpan({ name: `command ${ctx.command}`, op: `discord.${ctx.type}`, attributes }, async () => {
+      try {
+        await execute();
+      } catch (error) {
+        console.error(error);
+        Sentry.metrics.count('command.failed', 1, { attributes });
+        Sentry.captureException(error);
+        throw error;
+      }
+    });
+  }).catch(() => {
+    // Already reported above. Swallow so one failed command can't crash the bot.
   });
-  Sentry.captureMessage(`Guild added to monsterbot! Welcome ${guild.name}`, 'info');
+}
+
+client.on('guildCreate', guild => {
+  Sentry.withScope(scope => {
+    scope.setTags({ event_type: 'guildCreate', server_id: guild.id });
+    Sentry.captureMessage(`Guild added to monsterbot! Welcome ${guild.name}`, 'info');
+  });
+  Sentry.logger.info(Sentry.logger.fmt`Guild added: ${guild.name}`, { server_id: guild.id });
   Sentry.metrics.count('guild.added', 1, { attributes: { server_id: guild.id } });
   console.log('guild created.');
   console.log('id: ', guild.id);
@@ -93,15 +139,16 @@ client.on('guildCreate', guild => {
   } catch (error) {
     console.log('Error on guild create.');
     console.error(error);
+    Sentry.captureException(error);
   }
 });
 
 client.on('guildDelete', guild => {
-  Sentry.setTags({
-    'event_type': 'guildDelete',
-    'server_id': guild.id
+  Sentry.withScope(scope => {
+    scope.setTags({ event_type: 'guildDelete', server_id: guild.id });
+    Sentry.captureMessage(`Guild deleted from monsterbot! So long ${guild.name}`, 'warning');
   });
-  Sentry.captureMessage(`Guild deleted from monsterbot! So long ${guild.name}`, 'warning');
+  Sentry.logger.info(Sentry.logger.fmt`Guild removed: ${guild.name}`, { server_id: guild.id });
   Sentry.metrics.count('guild.deleted', 1, { attributes: { server_id: guild.id } });
   console.log('guild deleted.');
   console.log('id: ', guild.id);
@@ -111,36 +158,32 @@ client.on('guildDelete', guild => {
   } catch (error) {
     console.log('Error on guild delete.');
     console.error(error);
+    Sentry.captureException(error);
   }
 })
 
 // @ts-ignore
 client.ws.on('INTERACTION_CREATE', async request => {
-  Sentry.setTags({
-    'event_type': 'command',
-    'server_id': request.guild_id,
-    'is_zoo_crew': request.guild_id === zooCrewGuildId
-  });
-
   console.log('interaction ahoy: ');
   console.log(JSON.stringify(request, null, 2));
-  
-  let channel = client.channels?.cache?.get(request.channel_id);
-  if (!channel) {
-    console.log('Could not get channel from cache. Attempting to fetch.');
-    const maybeFetchedChannel = await client.channels.fetch(request.channel_id);
-    channel = maybeFetchedChannel ?? undefined;
-  }
-
-  const messenger = new SlashCommandMessenger(
-    channel as Discord.TextChannel,
-    request.token,
-    request.id
-  );
 
   // if this is a dm, the user object is one level higher.
   const user = request.member ? request.member.user : request.user;
-  Sentry.setUser({ username: user?.username, id: user?.id });
+  const serverId = request.guild_id;
+
+  const getMessenger = async () => {
+    let channel = client.channels?.cache?.get(request.channel_id);
+    if (!channel) {
+      console.log('Could not get channel from cache. Attempting to fetch.');
+      const maybeFetchedChannel = await client.channels.fetch(request.channel_id);
+      channel = maybeFetchedChannel ?? undefined;
+    }
+    return new SlashCommandMessenger(
+      channel as Discord.TextChannel,
+      request.token,
+      request.id
+    );
+  };
 
   if (request.type === DiscordInteractionType.modalSubmit) {
     const customId = request.data.custom_id;
@@ -148,34 +191,34 @@ client.ws.on('INTERACTION_CREATE', async request => {
     const componentInteraction = modalSubmissions.get(modalName);
     if (!componentInteraction) {
       console.log('Blurgh we could not find a modal submission using custom id:', customId);
+      Sentry.logger.warn(Sentry.logger.fmt`No modal submission handler for ${customId}`, { server_id: serverId });
+      return;
     }
 
-    Sentry.setTag('command', customId);
-    Sentry.captureMessage(`Attempting modal submission: ${customId}`, 'info');
-    Sentry.metrics.count('command.executed', 1, { attributes: { command: customId, server_id: request.guild_id, is_zoo_crew: request.guild_id === zooCrewGuildId, type: 'modal' } });
-    componentInteraction.execute(request.data, messenger, user);
+    await runCommand({ command: modalName ?? customId, type: 'modal', serverId, user }, async () => {
+      const messenger = await getMessenger();
+      await componentInteraction.execute(request.data, messenger, user);
+    });
     return;
   }
-  
+
   if (request.type === DiscordInteractionType.messageComponent) {
     const customId = request.data.custom_id;
     const componentInteractionName = parseCustomIdName(customId);
     const componentInteraction = componentInteractions.get(componentInteractionName);
     if (!componentInteraction) {
       console.log('Blurgh we could not find a component interaction using custom id:', customId);
+      Sentry.logger.warn(Sentry.logger.fmt`No component handler for ${customId}`, { server_id: serverId });
+      return;
     }
 
-    Sentry.setTag('command', customId);
-    Sentry.captureMessage(`Attempting custom command: ${customId}`, 'info');
-    Sentry.metrics.count('command.executed', 1, { attributes: { command: customId, server_id: request.guild_id, is_zoo_crew: request.guild_id === zooCrewGuildId, type: 'interaction' } });
-    componentInteraction.execute(customId, messenger, user, request.data.values);
-
+    await runCommand({ command: componentInteractionName ?? customId, type: 'interaction', serverId, user }, async () => {
+      const messenger = await getMessenger();
+      await componentInteraction.execute(customId, messenger, user, request.data.values);
+    });
     return;
   }
 
-  Sentry.setTag('command', request.data.name);
-  Sentry.captureMessage(`Attempting command: ${request.data.name}`, 'info');
-  Sentry.metrics.count('command.executed', 1, { attributes: { command: request.data.name, server_id: request.guild_id, is_zoo_crew: request.guild_id === zooCrewGuildId, type: 'slash-command' } });
   let interaction = interactions.get(request.data.name);
   let options = request.data.options;
 
@@ -184,90 +227,60 @@ client.ws.on('INTERACTION_CREATE', async request => {
   if (!interaction) {
     interaction = interactions.get('specialmovev2');
     const commandNameAsOption = { name: 'key', value: request.data.name };
-    options = request.data.options ? 
+    options = request.data.options ?
       [...request.data.options, commandNameAsOption] :
       [commandNameAsOption];
   }
 
-  await interaction.execute(messenger, user, request.guild_id, options);
-  
-  Sentry.setTags({
-    'command': null,
-    'event_type': null,
-    'is_zoo_crew': null,
-    'server_id': null,
-    'server_name': null
+  await runCommand({ command: request.data.name, type: 'slash-command', serverId, user }, async () => {
+    const messenger = await getMessenger();
+    await interaction.execute(messenger, user, serverId, options);
   });
-
-  Sentry.setUser(null);
 })
 
-client.on('messageCreate', message => {
-  let command: Command | undefined = undefined;
-  let aliasCommand: Command | undefined = undefined;
-
+client.on('messageCreate', async message => {
 	if (!message.content.startsWith(prefix) || message.author.bot) return;
 
 	const args = message.content.slice(prefix.length).trim().split(/ +/);
   const commandName = args?.shift()?.toLowerCase();
-  
-  Sentry.setTags({
-    'command': commandName,
-    'event_type': 'messageCreate',
-    'is_zoo_crew': message.guild?.id === zooCrewGuildId,
-    'server_id': message?.guild?.id
-  });
+  const serverId = message.guild?.id;
 
   if (!commandName) {
-    Sentry.captureMessage('Command name is undefined');
+    Sentry.logger.warn('Message command with no command name', { server_id: serverId });
     return;
   }
 
-  Sentry.setUser({ username: message?.member?.user.username, id: message?.member?.user.id });
-
-  Sentry.captureMessage(`Someone is still using messages for move: ${commandName}`, 'warning');
-  Sentry.metrics.count('command.executed', 1, { attributes: { command: commandName, server_id: message?.guild?.id, is_zoo_crew: message.guild?.id === zooCrewGuildId, type: 'message' } });
-
-  command = commands.get(commandName!);
+  const directCommand = commands.get(commandName);
+  const command = directCommand ?? aliasedCommands.get(commandName);
 
   if (!command) {
-    aliasCommand = aliasedCommands.get(commandName);
-  }
-
-  if (!command && !aliasCommand) {
-    Sentry.captureMessage(`Someone attempted to use a command name that doesn't exist: ${commandName}.`, 'error');
+    // A typo by the user, not a bug in the bot.
+    Sentry.logger.warn(Sentry.logger.fmt`Unknown message command: ${commandName}`, { server_id: serverId });
+    Sentry.metrics.count('command.unknown', 1, { attributes: { command: commandName, server_id: serverId, type: 'message' } });
     return;
   }
 
-	try {
-    const messenger = new CommandMessenger(message.channel as Discord.TextChannel);
-    if (command) {
-      command.execute(messenger, message, args);
+  const user = message.member?.user ?? message.author;
+  await runCommand({ command: commandName, type: 'message', serverId, user }, async () => {
+    try {
+      const messenger = new CommandMessenger(message.channel as Discord.TextChannel);
+      if (directCommand) {
+        await command.execute(messenger, message, args);
+      } else {
+        // Aliased commands get the alias they were called with.
+        await command.execute(messenger, message, args, commandName);
+      }
+    } catch (error) {
+      message.reply('there was an error trying to execute that command!').catch(() => {});
+      throw error;
     }
-    else {
-      aliasCommand!.execute(messenger, message, args, commandName);
-    }
-	} catch (error) {
-		console.error(error);
-    Sentry.captureException(error);
-		message.reply('there was an error trying to execute that command!');
-	}
-
-  Sentry.setTags({
-    'command': null,
-    'event_type': null,
-    'is_zoo_crew': null,
-    'server_id': null,
-    'server_name': null
   });
-
-  Sentry.setUser(null);
 });
 
 try {
   console.log('attempting to login with ', token);
   console.log('newly revised version for reboot v6');
-  Sentry.captureMessage('Logging in.', 'info');
+  Sentry.logger.info('Logging in.');
   client.login(token);
 } catch (error) {
   console.log(error);

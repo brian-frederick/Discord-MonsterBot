@@ -22,7 +22,6 @@
   "dependencies": {
     "@sentry/cli": "^3.7.0",
     "@sentry/node": "^10.72.0",
-    "@sentry/profiling-node": "^10.72.0",
     "aws-sdk": "^2.1659.0",
     "axios": "^1.7.4",
     "discord.js": "^13.17.1",

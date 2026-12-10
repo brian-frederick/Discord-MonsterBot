@@ -3,7 +3,7 @@ import { yesNoQuestions } from '../utils/recap';
 import { yesNoFilter, hasYesMsg, missingReadPermissionError } from '../utils/messageManager';
 import { DiscordMessenger } from '../interfaces/DiscordMessenger';
 import { createActionRow, createBeerButton, createButton } from '../utils/components';
-import { captureMessage } from '@sentry/node';
+import { logger, metrics } from '@sentry/node';
 import { ButtonCustomIdNames } from '../interfaces/enums';
 
 export default {
@@ -80,7 +80,8 @@ export default {
     let recap = '';
     let recapCollection = await messenger.channel.awaitMessages({filter: msg => !msg.author.bot, time: 65000 });
     recapCollection.forEach(msg => recap += `${msg.content} - ${msg.author}\n`);
-    captureMessage(`recap: ${recap}`, 'info');
+    logger.info(logger.fmt`Session recap: ${recap}`, { server_id: messenger.channel?.guild?.id });
+    metrics.count('session.recap', 1);
 
     sessionSummary.recap = recap;
 
