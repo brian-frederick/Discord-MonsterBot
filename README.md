@@ -60,6 +60,9 @@ Invokes special moves.
 `stats`
 Provides hunter stats.
 
+`support`
+Shows a short note (only to you) about how to tip toward Monsterbot's hosting costs.
+
 `update`
 Updates hunter stats like cool, charm, tough, sharp, weird.
 
